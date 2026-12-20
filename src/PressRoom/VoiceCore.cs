@@ -67,24 +67,11 @@ namespace FM27MediaMod
             why = "";
             if (!E.TryGetValue(id, out var e) || e.Rx == null) { why = "no base"; return null; }
             if (!e.V.TryGetValue(key, out var list) || list.Count == 0) { why = "no variant"; return null; }
-            var m = e.Rx.Match(shown);
-            if (!m.Success) { why = "no match"; return null; }
-            var vals = new Dictionary<string, string>(); var orig = new Dictionary<string, string>();
-            for (int i = 0; i < e.Toks.Count; i++)
-            {
-                var k = e.Toks[i].ToLowerInvariant();
-                if (!vals.ContainsKey(k)) { vals[k] = m.Groups["g" + i].Value; orig[k] = e.Toks[i]; }
-            }
-            var v = list[(int)(salt % (uint)list.Count)];
-            bool ok = true;
-            var res = Tok.Replace(v, t =>
-            {
-                var k = t.Value.ToLowerInvariant();
-                if (!vals.TryGetValue(k, out var val)) { ok = false; return ""; }
-                return Case(val, orig[k], t.Value);
-            });
-            if (!ok) { why = "token not in base"; return null; }
-            return res;
+            var values = Values(e, shown, out why);
+            if (values == null) return null;
+            var result = Apply(list[(int)(salt % (uint)list.Count)], values);
+            if (result == null) why = "token not in base";
+            return result;
         }
 
         // 0.12.0: the drawn token values for a marked line, or null if the shown text doesn't fit its base
@@ -92,6 +79,17 @@ namespace FM27MediaMod
         {
             why = "";
             if (!E.TryGetValue(id, out var e) || e.Rx == null) { why = "no base"; return null; }
+            return Values(e, shown, out why);
+        }
+        internal static Entry Template(string text)
+        {
+            var e = new Entry { Base = text };
+            e.Rx = Build(text, e.Toks);
+            return e;
+        }
+        internal static Dictionary<string, string[]> Values(Entry e, string shown, out string why)
+        {
+            why = "";
             var m = e.Rx.Match(shown);
             if (!m.Success) { why = "no match"; return null; }
             var vals = new Dictionary<string, string[]>();

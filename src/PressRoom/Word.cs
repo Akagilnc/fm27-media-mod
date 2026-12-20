@@ -107,6 +107,8 @@ namespace FM27MediaMod
         }
 
         // called for every text the game sets: only a handful of element names matter, so that is checked first
+        static string Label(string text) => PressRoom.Visible(text).Replace("\u200b", "").Trim();
+
         internal static void OnText(VisualElement el, string txt)
         {
             try
@@ -139,11 +141,14 @@ namespace FM27MediaMod
                 if (n == "Name" && Under(el, "PrimarySender", 6))
                 {
                     if (hasLink) { var who = PersonIn(txt, out _); if (who != null) { PendingWith = who; Deals.OnHeader(who); } }
+                    if (DialogueLocale.NativeActive) PendingWith = Label(txt);
                     return;
                 }
                 if (n == "Job" && Under(el, "PrimarySender", 6))
                 {
                     var job = PressRoom.Visible(txt).Trim();
+                    if (DialogueLocale.NativeActive)
+                        job = Label(txt) switch { "球员" => "Player", "主教练" => "Manager", var label => label };
                     if (job == "Manager") { ManagerName = PendingWith; return; }   // a player chat or a press conference: the header is you
                     if (PendingWith.Length == 0) return;
                     if (PendingWith != ChatWith) { ChatWith = PendingWith; ChatSubject = ""; ChatRenewal = ""; }
@@ -154,8 +159,12 @@ namespace FM27MediaMod
                 {
                     if (n == "Name")
                     {
-                        if (!hasLink) return;
-                        var full = PersonIn(txt, out var shown); if (full == null) return;
+                        if (!hasLink && !DialogueLocale.NativeActive) return;
+                        var full = PersonIn(txt, out var shown);
+                        // The player card identifies the speaker even when the profile tooltip is localized.
+                        if (full == null && DialogueLocale.NativeActive)
+                            full = Label(txt);
+                        if (string.IsNullOrEmpty(full)) return;
                         var disp = !string.IsNullOrEmpty(shown) && shown.Contains(" ") ? shown : full;
                         Remember(full, disp);
                         if (disp != ChatPlayer) { ChatPlayer = disp; ChatSubject = disp; }

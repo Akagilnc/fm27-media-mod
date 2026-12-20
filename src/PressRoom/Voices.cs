@@ -37,7 +37,6 @@ namespace FM27MediaMod
                 default: return "Your own (Resilient & Convincing)";
             }
         }
-        internal static readonly Dictionary<string, int> QId = new Dictionary<string, int>();   // shown question text -> its id
         static readonly HashSet<long> Logged = new HashSet<long>();
         internal static readonly Dictionary<string, int> Used = new Dictionary<string, int>();   // id:hash -> times shown (per save)
         static string UKey(int id, string v) => id + ":" + VoiceCore.Hash(v).ToString("x8");
@@ -50,11 +49,12 @@ namespace FM27MediaMod
             {
                 var dir = Path.GetDirectoryName(typeof(Voices).Assembly.Location);
                 VoiceCore.LoadFile(Path.Combine(dir ?? "", "voices.tsv"));
+                DialogueLocale.Load(dir ?? "");
             }
             catch (Exception e) { PressRoom.Fail("voices load", e); }
             LoadState();
         }
-        internal static void Reset() { Persona = "default"; QId.Clear(); Logged.Clear(); Used.Clear(); }
+        internal static void Reset() { Persona = "default"; Logged.Clear(); Used.Clear(); DialogueLocale.Reset(); }
         internal static void LoadState()
         {
             try
@@ -96,23 +96,23 @@ namespace FM27MediaMod
         }
 
         // called first in the text prefix for any text holding a tag
-        internal static string OnShown(VisualElement el, string txt)
+        internal static string OnShown(VisualElement el, string txt, out int id, out string clean, out string key)
         {
-            var clean = VoiceCore.Strip(txt, out var id);
+            key = "base";
+            clean = VoiceCore.Strip(txt, out id);
             if (id < 0) return clean;
             string where = "other";
             try
             {
                 if (Under(el, "SpeakToMeetingAnswerActionButton", 16)) where = "answer";
                 else if (Under(el, "BubbleBackground", 3) && Under(el, "NPCBubbleFrame", 6)) where = "question";
-                long key = ((long)PressRoom.Record.Conf << 32) | (uint)id;
-                if (Logged.Add(key)) { Shown++; PressRoom.W("voices", "shown " + where, id + "\t" + PressRoom.Plain(clean)); }
+                long logKey = ((long)PressRoom.Record.Conf << 32) | (uint)id;
+                if (Logged.Add(logKey)) { Shown++; PressRoom.W("voices", "shown " + where, id + "\t" + PressRoom.Plain(clean)); }
                 if (!On) return clean;
-                if (where == "question") { QId[clean] = id; while (QId.Count > 200) QId.Clear(); return clean; }
                 if (where == "answer" && Persona != "default")
                 {
                     var v = VoiceCore.Fill(id, "persona:" + Persona, clean, (uint)(PressRoom.Record.Conf * 31 + id), out var why);
-                    if (v != null) { Swapped++; PressRoom.W("voices", "persona " + Persona, id + "\t" + PressRoom.Plain(v)); return v; }
+                    if (v != null) { key = "persona:" + Persona; Swapped++; PressRoom.W("voices", "persona " + Persona, id + "\t" + PressRoom.Plain(v)); return v; }
                     if (VoiceCore.Has(id, "persona:" + Persona)) PressRoom.W("voices", "persona miss", id + "\t" + why);
                 }
             }
@@ -146,11 +146,12 @@ namespace FM27MediaMod
                 default: return new[] { "journo:digital", "journo:phonein" };
             }
         }
-        internal static string ForQuestion(string shown, string journalist)
+        internal static string ForQuestion(int id, string shown, string journalist, out string key)
         {
+            key = "base";
             try
             {
-                if (!On || !JournoOn || !QId.TryGetValue(shown, out var id)) return null;
+                if (!On || !JournoOn || id < 0) return null;
                 var j = Pack.Get(journalist); if (j == null) return null;
                 var cands = VoiceCore.Candidates(id, new[] { CharKeys(j.T), OutletKeys(j) }, true);
                 if (PressRoom.Classify(j.Outlet) == PressRoom.Kind.Digital) cands = VoiceCore.ForReaders(cands);   // 0.15.4: readers, not callers
@@ -170,6 +171,7 @@ namespace FM27MediaMod
                 Used[uk] = (Used.TryGetValue(uk, out var u) ? u : 0) + 1; Save();
                 if (ch.Value.Length == 0) { PressRoom.W("voices", "journo base " + journalist, id + "\t" + ok.Count + " choices"); return null; }
                 Swapped++; PressRoom.W("voices", ch.Key + " " + journalist, id + "\t" + PressRoom.Plain(filled[ch.Value]));
+                key = ch.Key;
                 return filled[ch.Value];
             }
             catch (Exception e) { PressRoom.Fail("voices question", e); return null; }

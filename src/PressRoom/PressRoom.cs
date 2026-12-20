@@ -533,7 +533,8 @@ namespace FM27MediaMod
         // ---------- the current question ----------
         internal static DateTime Armed = DateTime.MinValue;         // "Question n of m" just shown
         internal static VisualElement LastQ; internal static string LastQText; internal static DateTime LastQAt;
-        internal static readonly Dictionary<string, string> Led = new Dictionary<string, string>();   // SI question -> with lead-in
+        internal static int LastQId = -1, DecidedId = -1;
+        internal static readonly Dictionary<(int, string), (string English, string Display)> Led = new();
         internal static bool Applying;
 
         // 0.5.0: the outlet and the journalist's name arrive in either order (on question 1 the name comes first), so the
@@ -569,7 +570,9 @@ namespace FM27MediaMod
         {
             if (LastQ == null || (DateTime.Now - LastQAt).TotalSeconds > 1) return;
             if (string.IsNullOrEmpty(CurOutlet) || string.IsNullOrEmpty(CurJournalist)) return;
-            if (LastQText == DecidedQ) { LastQ = null; return; }
+            int id = LastQId;
+            if (LastQText == DecidedQ && id == DecidedId) { LastQ = null; return; }
+            DecidedId = id;
             var q = LastQText; var el = LastQ; LastQ = null; DecidedQ = q;
             // 0.15.4: the same journalist again, straight after: SI's follow-up question, which often points back ("a player
             // stepped out of line like that"). No opener or greeting goes in between (28 Nov: "The phone lines have been red hot
@@ -587,7 +590,7 @@ namespace FM27MediaMod
             // A version can drop the words a story was matched on (28 Nov: "Cannon and Donovan were reunited in attack" matched
             // SI's "...set you tactically?", but the phone-in version shown was "A caller wants to know the hardest part of planning
             // for this").
-            var voiced = Voices.ForQuestion(q, CurJournalist);
+            var voiced = Voices.ForQuestion(id, q, CurJournalist, out var voice);
             var fitQ = voiced ?? q;
             if (MediaOffice.IsBanned(CurOutlet))
             {
@@ -626,12 +629,13 @@ namespace FM27MediaMod
                 if (lead != null) { GenericThisConf++; RecentGeneric.Add(lead); while (RecentGeneric.Count > 10) RecentGeneric.RemoveAt(0); }
             }
             // 0.11.0: the asking journalist's own way of putting a marked question (attack dogs harder, cheerleaders warmer)
-            var body = voiced ?? q;
+            var body = DialogueLocale.Render(id, voice, q, fitQ);
             if (lead == null && body == q) { W("question", k + " " + CurOutlet + " / " + CurJournalist, Plain(q)); return; }
             var led = lead == null ? body : lead + " " + body;
-            Led[q] = led; LedText.Add(led);
+            var english = lead == null ? fitQ : lead + " " + fitQ;
+            Led[(id, q)] = (english, led); LedText.Add(english);
             W("lead-in", k + " " + CurOutlet + " / " + CurJournalist, Plain(led));
-            try { Applying = true; el.TryCast<SI.Bindable.SIText>()?.SetText(led); } finally { Applying = false; }
+            try { Applying = true; el.TryCast<SI.Bindable.SIText>()?.SetText(DialogueLocale.Bind(el.Pointer, id, english, led)); } finally { Applying = false; }
             ApplyEcho();
         }
 
@@ -751,18 +755,32 @@ namespace FM27MediaMod
         {
             try
             {
+                if (PressRoom.Applying) return;
+                DialogueLocale.Bind(__instance.Pointer, -1, null, null);
                 if (string.IsNullOrEmpty(txt)) return;
                 // 0.11.0: the Voices tag channel. Tags are always stripped; a marked answer or question may be re-voiced.
-                if (txt.IndexOf('\u2063') >= 0) txt = Voices.OnShown(__instance, txt);
-                if (PressRoom.Applying) return;
+                int id = -1;
+                string source = txt, key = "base";
+                if (txt.IndexOf('\u2063') >= 0) txt = Voices.OnShown(__instance, txt, out id, out source, out key);
+                var selected = txt;
                 var n = __instance.name ?? "";
                 if (n == "text" && txt.Length <= 32) Reactions.OnText(__instance, txt);   // 0.13.9: a reaction word after a reply
                 // a question being re-shown (history, re-render) keeps its lead-in
-                if (PressRoom.Led.Count > 0 && PressRoom.Led.TryGetValue(txt, out var led) && Under(__instance, "NPCBubbleFrame", 6)) txt = led;
+                if (PressRoom.Led.Count > 0 && PressRoom.Led.TryGetValue((id, txt), out var led) && Under(__instance, "NPCBubbleFrame", 6))
+                {
+                    txt = DialogueLocale.Bind(__instance.Pointer, id, led.English, led.Display);
+                    return;
+                }
                 // an agent's bubble shown again keeps what they said about the papers
                 else if (Deals.BubbleMap.Count > 0 && Under(__instance, "NPCBubbleFrame", 6)) { var m = Deals.Reshow(txt); if (m != null) txt = m; }
                 // 0.9.0: the answer you are being quoted on, offered again: stand by it instead of repeating it
                 else if (PressRoom.EchoNorm != null && Under(__instance, "SpeakToMeetingAnswerActionButton", 16) && !Under(__instance, "TagVisible", 6)) { var r = PressRoom.EchoFor(__instance, txt); if (r != null) txt = r; }
+                if (id >= 0 && selected == txt)
+                {
+                    var display = DialogueLocale.Render(id, key, source, txt);
+                    if (display != txt) PressRoom.W("locale", id.ToString(), txt + " => " + display);
+                    txt = DialogueLocale.Bind(__instance.Pointer, id, txt, display);
+                }
             }
             catch (Exception e) { PressRoom.Fail("prefix", e); }
         }
@@ -774,6 +792,7 @@ namespace FM27MediaMod
                 Memory.Pump();
                 LanguageCheck.OnText(__instance);   // 0.15.2
                 if (PressRoom.Applying || string.IsNullOrEmpty(txt)) return;
+                txt = DialogueLocale.Original(__instance.Pointer, txt, out var id);
                 MediaOffice.EnsureTab(__instance);
                 if (txt.Length >= 8 && txt.Length <= 20) Desk.SeeDate(__instance, txt);  // 0.13: the date in the top bar, if it passes the hook
                 if (n0(__instance) == "PlayerName") Desk.OnPlayerName(__instance, txt);  // 0.13: groundwork for tapping up
@@ -796,7 +815,7 @@ namespace FM27MediaMod
                     bool isQuestion = plain.Contains("?") && plain.IndexOf("question from", StringComparison.OrdinalIgnoreCase) < 0;
                     if (isQuestion && !PressRoom.LedText.Contains(txt))
                     {
-                        PressRoom.LastQ = __instance; PressRoom.LastQText = txt; PressRoom.LastQAt = DateTime.Now; PressRoom.Chain("question", __instance);
+                        PressRoom.LastQ = __instance; PressRoom.LastQId = id; PressRoom.LastQText = txt; PressRoom.LastQAt = DateTime.Now; PressRoom.Chain("question", __instance);
                         if (txt != PressRoom.CurQRaw) { PressRoom.CurQRaw = txt; PressRoom.Answers.Clear(); PressRoom.AnswerEls.Clear(); PressRoom.ExtraSubject = null; PressRoom.ClearEcho(); PressRoom.CurOutlet = ""; PressRoom.CurJournalist = ""; }
                         PressRoom.CurQAt = DateTime.Now;
                     }
@@ -892,88 +911,6 @@ namespace FM27MediaMod
         static void Prefix(FM.UI.SpeakToActionEvent speakToActionEvent) { if (speakToActionEvent != null) NoShow.OnSpeakTo(speakToActionEvent); }
     }
 
-    // the answer you clicked: SI's own button tells us, so we keep the exact words
-    [HarmonyPatch(typeof(SI.Bindable.SIButton), "SIButton_Clicked")]
-    static class PickPatch
-    {
-        internal static void Take(VisualElement b, string how)
-        {
-            try
-            {
-                VisualElement x = b; bool answer = false;
-                for (int i = 0; i < 8 && x != null; i++, x = x.parent) if (x.name == "SpeakToMeetingAnswerActionButton") { answer = true; break; }
-                if (!answer) return;
-                string best = null; Longest(b, ref best, 0);
-                if (best == null) return;
-                PressRoom.Picked = best; PressRoom.PickedAt = DateTime.Now; PressRoom.PickedGroup = null;
-                Reactions.Clicked(b);   // 0.13.9: the chat screen, for the reaction scan
-                // the label of the group the option sits in (Desperate, Keen, Agree, Threaten...)
-                string how2 = "nested";
-                VisualElement g = b;
-                for (int i = 0; i < 40 && g != null; i++, g = g.parent) if (g.name == "SpeakToOptionalActionButton") break;
-                if (g != null && g.name == "SpeakToOptionalActionButton") { var t = FindNamed(g, "GroupTitle", 0); if (t != null) PressRoom.PickedGroup = PressRoom.Visible(t.text ?? "").Trim(); }
-                if (string.IsNullOrEmpty(PressRoom.PickedGroup)) { how2 = "layout"; PressRoom.PickedGroup = GroupByLayout(b); }
-                if (string.IsNullOrEmpty(PressRoom.PickedGroup))
-                {
-                    how2 = "none";
-                    var chain = new System.Text.StringBuilder(); VisualElement x2 = b;
-                    for (int i = 0; i < 40 && x2 != null; i++, x2 = x2.parent) chain.Append(string.IsNullOrEmpty(x2.name) ? "_" : x2.name).Append('<');
-                    PressRoom.W("pick", "group not found", chain.ToString());
-                }
-                PressRoom.W("pick", how2 + " " + (PressRoom.PickedGroup ?? ""), PressRoom.Visible(best));
-            }
-            catch (Exception e) { PressRoom.Fail("pick " + how, e); }
-        }
-        // the group heading nearest above the option you clicked, inside the same answer panel
-        static string GroupByLayout(VisualElement b)
-        {
-            VisualElement root = b;
-            for (int i = 0; i < 60 && root != null; i++, root = root.parent) if (root.name == "NewsResponseOptionalButtons") break;
-            if (root == null || root.name != "NewsResponseOptionalButtons") return null;
-            var titles = new List<TextElement>(); CollectNamed(root, "GroupTitle", titles, 0);
-            var bb = b.worldBound; float cy = bb.y + bb.height / 2f;
-            if (float.IsNaN(cy) || bb.height <= 0) return null;
-            TextElement best = null; float bestY = float.MinValue, bestDx = float.MaxValue;
-            foreach (var t in titles)
-            {
-                var tb = t.worldBound;
-                if (float.IsNaN(tb.y) || tb.height <= 0 || tb.y + tb.height > cy + 1f) continue;
-                float dx = Math.Abs((tb.x + tb.width / 2f) - (bb.x + bb.width / 2f));
-                bool overlaps = tb.x < bb.x + bb.width && bb.x < tb.x + tb.width;
-                if (overlaps) dx = 0;
-                if (tb.y > bestY + 2f || (Math.Abs(tb.y - bestY) <= 2f && dx < bestDx)) { best = t; bestY = tb.y; bestDx = dx; }
-            }
-            return best == null ? null : PressRoom.Visible(best.text ?? "").Trim();
-        }
-        static void CollectNamed(VisualElement e, string name, List<TextElement> into, int depth)
-        {
-            if (e == null || depth > 30 || into.Count > 40) return;
-            if (e.name == name) { var te = e.TryCast<TextElement>(); if (te != null) { into.Add(te); return; } }
-            for (int i = 0; i < e.childCount; i++) CollectNamed(e.ElementAt(i), name, into, depth + 1);
-        }
-
-        static TextElement FindNamed(VisualElement e, string name, int depth)
-        {
-            if (e == null || depth > 8) return null;
-            if (e.name == name) { var te = e.TryCast<TextElement>(); if (te != null) return te; }
-            for (int i = 0; i < e.childCount; i++) { var r = FindNamed(e.ElementAt(i), name, depth + 1); if (r != null) return r; }
-            return null;
-        }
-
-        static void Longest(VisualElement e, ref string best, int depth)
-        {
-            if (e == null || depth > 10) return;
-            var te = e.TryCast<TextElement>();
-            if (te != null)
-            {
-                var t = te.text ?? "";
-                var v = PressRoom.Visible(t).Trim();
-                if (v.Length > 3 && v != "Advice" && v != "Promise" && (best == null || v.Length > PressRoom.Visible(best).Trim().Length)) best = t;
-            }
-            for (int i = 0; i < e.childCount; i++) Longest(e.ElementAt(i), ref best, depth + 1);
-        }
-        static void Prefix(SI.Bindable.SIButton __instance) { Take(__instance, "click"); }
-    }
 
     [HarmonyPatch(typeof(SI.Bindable.SIButton), nameof(SI.Bindable.SIButton.Submit))]
     static class SubmitPatch
